@@ -1,6 +1,6 @@
 ---
 name: orcanote-markdown
-description: Create and edit Orca Note Flavored Markdown with callouts, highlights, Excalidraw based whiteboard, mermaid and other Orca Note-specific syntax. Use when inserting markdown into Orca Note, or when user mentions writing notes, callouts, highlights, Excalidraw, whiteboard, mermaid or Orca Note notes.
+description: Create and edit Orca Note Flavored Markdown with callouts, highlights, Excalidraw based whiteboard, mermaid, math, tables and Orca Note-specific syntax, and check how imported Markdown is turned into blocks (heading nesting, list placement, horizontal rules, Chinese-punctuation pitfalls). Use when inserting markdown into Orca Note, writing an article or note for an Orca repository, or when the user mentions callouts, highlights, Excalidraw, whiteboard, mermaid or Orca Note notes.
 ---
 
 # Orca Note Flavored Markdown Skill
@@ -24,6 +24,14 @@ This is a paragraph.
 
 This is another paragraph (blank line between creates separate paragraphs).
 ```
+
+One paragraph = **one line**. A blank line starts a new block.
+
+A soft break (two consecutive lines without a blank line) is merged into a **single** block, with
+the two lines joined by a space. That no longer splits one paragraph into two blocks, but for CJK
+text it inserts a space in the middle of the sentence — so still write one paragraph per line.
+(Verified by reading the created block back; the earlier "two lines become two blocks" behaviour is
+gone.)
 
 ### Headings
 
@@ -266,6 +274,68 @@ ___
 - - -
 * * *
 ```
+
+`---` on its own line becomes a real `hr` block — **as long as it is
+surrounded by blank lines** (verified by reading the created block back).
+
+⚠️ If `---` sits directly under a text line (no blank line between), CommonMark reads it as a
+setext heading underline and turns the **previous line into an `h2`** instead of creating a
+rule (verified: the preceding text block came back as `heading level 2` with the following
+content as its children).
+
+## How Orca Note parses imported Markdown
+
+Do this read-back whenever the layout matters: the block tree is what the user sees.
+
+### Headings swallow what follows
+
+A heading block owns every following block until the next heading of the same or higher level.
+So `#` → `##` → `###` automatically produces the article tree you want — no manual indenting, and
+no way to "end" a section without starting a new heading.
+
+### Where a list may be placed
+
+- Right after a **heading** → the list items are siblings of each other, children of the heading. ✅
+- Right after a **paragraph / quote / callout** → the items can be attached as children of that
+  block instead of becoming siblings. That is a wrong-looking indent in the final page; either put
+  the list under a heading, or fix it afterwards with `move_blocks`.
+
+### Quotes and callouts
+
+Both `> text` and `> [!tip]` become a block of type `quote2`; a callout additionally carries
+`_repr.qtype` (`tip`, `note`, `warning`, …). Content that follows the quote normally stays a
+sibling.
+
+### Chinese punctuation breaks `**bold**`
+
+Phenomenon: the closing `**` stays visible in the text, e.g.
+
+```markdown
+爱因斯坦说：**质量和能量是同一件事。**就像两本账。
+```
+
+comes back with literal `**…**` inside the paragraph text.
+
+Why: a `**` can only close emphasis when it is *right-flanking*. When the character before it is
+punctuation (a full-width `。`, `，`, `、` …) the run still closes — but only if the character
+**after** it is whitespace, punctuation or the end of the line. In Chinese there is usually no
+space after punctuation, so `**…。**就像…` never closes.
+
+How to spot it: look at the character **after** the closing `**`. Letter / CJK character → it will
+not close. Whitespace, punctuation, end of line → fine.
+
+How to fix it without touching the wording — move the punctuation outside the emphasis:
+
+```markdown
+爱因斯坦说：**质量和能量是同一件事**。就像两本账。
+```
+
+A quick automated check after inserting a long text: read the blocks back and search the text for
+leftover `**`, `==`, `` ` `` — a hit means the marker did not parse.
+
+### Size limits
+
+Headings stop at `####`; there is no `#####` / `######`.
 
 ## Complete Example
 
