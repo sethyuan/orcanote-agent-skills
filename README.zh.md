@@ -29,6 +29,7 @@
 - **orcanote-reminder** - 在虎鲸笔记中创建和管理提醒的指南。
 - **orcanote-template** - 在虎鲸笔记中创建可重用模板的指南。
 - **orcanote-whiteboard** - 在虎鲸笔记中创建基于 Excalidraw 的白板的指南。
+- **web-clip-to-orca-note** - 把网页剪藏进虎鲸笔记的指南：正文图片以 AVIF 存入笔记库，结构化摘要挂在今日日记中带「剪藏」标签的标题块下。
 
 ### 如何使用 Skills
 

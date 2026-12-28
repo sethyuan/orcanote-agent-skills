@@ -31,6 +31,7 @@ Custom Skills are located in the `skills/` directory. Each Skill is an independe
 - **orcanote-reminder** - Guide for creating and managing reminders in Orca Note.
 - **orcanote-template** - Guide for creating reusable templates in Orca Note.
 - **orcanote-whiteboard** - Guide for creating Excalidraw-based whiteboards in Orca Note.
+- **web-clip-to-orca-note** - Guide for clipping a web page into Orca Note: images saved as AVIF in the note repository, and a structured summary filed under a tagged heading in today's journal.
 
 ### How to Use Skills
 
