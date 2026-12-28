@@ -1,11 +1,11 @@
 ---
 name: web-clip-to-orca-note
-description: 把一个网页按原文结构摘要后剪藏进 Orca Note（虎鲸笔记）：保留正文图片并转成 AVIF 存进目标库的 assets/<标题>_<年月日小时>/，在今日日记里插入带「剪藏」标签（分类/网址/剪藏时间/关键词四个属性）的文章标题块并把摘要挂在下面。当用户说「剪藏这篇网页」「把这个链接收藏到虎鲸笔记/Orca Note」「clip this page to my notes」或要给日记做网页剪藏时使用。
+description: 把一个网页按原文结构摘要后剪藏进 Orca Note（虎鲸笔记）：保留正文图片并转成 AVIF 存进目标库的 assets/<标题>_<年月日小时>/，在今日日记里插入带「剪藏」标签（分类/网址/剪藏时间/关键词/封面五个属性）的文章标题块并把摘要挂在下面。当用户说「剪藏这篇网页」「把这个链接收藏到虎鲸笔记/Orca Note」「clip this page to my notes」或要给日记做网页剪藏时使用。
 ---
 
 # 网页剪藏 → Orca Note
 
-把 `URL` 变成：目标库 `assets/<文章标题>_<年月日小时>/` 下的 AVIF 图片 + 当天日记末尾的一个 H2 标题块（挂 `剪藏` 标签和 4 个属性）+ 挂在标题块下的结构化摘要。
+把 `URL` 变成：目标库 `assets/<文章标题>_<年月日小时>/` 下的 AVIF 图片 + 当天日记末尾的一个 H2 标题块（挂 `剪藏` 标签和 5 个属性）+ 挂在标题块下的结构化摘要。
 
 确定性动作都在 `scripts/clip.py`（提取/下载/转 AVIF/写库/读回自检），模型只负责两件事：**抓渲染后的页面**（用你手头的浏览器能力）和**写摘要**。
 
@@ -22,6 +22,17 @@ description: 把一个网页按原文结构摘要后剪藏进 Orca Note（虎鲸
 4. 视频**不下载、不落地**，只插入**视频块**：用 Markdown `![video](URL)` 写法（在 Orca Note 里落成 `type: video` 的块，`_repr.src` 是那个 URL），**不要**用普通链接 `[文字](URL)`。
 5. 摘要里的标题层级必须比文章标题块**更深**（标题块默认 H2，摘要小节用 H3、条目用 H4），否则会把日记结构打散。图片用上一步产出的本地路径、留在原文位置。
 6. 写入后在**今日日记**（用户指定的日期则用 `--date`）里，别新建页面。
+7. **「封面」属性（图片类型）**：优先取网页自带的封面 `og:image` / `twitter:image`；没有就用正文第一张已落盘的图（直接复用它的 AVIF，不重复存）；封面自己的图也要转 AVIF 存进该篇的 assets 目录（文件名 `00-<原名或hash>.avif`）；网页**完全没有图片资源时封面属性不设（留空），不报错**。值写成 `./<文件夹>/<文件>.avif`（和图片块、Orca 自己的图片属性编辑器一致）。
+
+### 「剪藏」标签的属性（5 个）
+
+| 属性 | 类别 | MCP `create_tags` 的 type | Orca 内部存储 |
+|---|---|---|---|
+| 分类 | 块引用 | `block-ref` | `PropType.BlockRefs(2)`，值 = `[块ID]` |
+| 网址 | 链接 | `link` | `PropType.Text(1)` + `typeArgs.subType="link"` |
+| 剪藏时间 | 日期时间 | `datetime` | `PropType.DateTime(5)` + `subType="datetime"`，Unix 秒 |
+| 关键词 | 文本 | `text` | `PropType.Text(1)`，1~5 个逗号分隔 |
+| 封面 | 图片 | `image` | `PropType.Text(1)` + `typeArgs.subType="image"`，值 = `./<文件夹>/<文件>.avif` |
 
 ## 前置条件
 
@@ -74,7 +85,8 @@ python <skill>/scripts/clip.py assets --article <WORK>/article.json --repo-dir <
 
 - 在 `<repo>/assets/<文章标题>_<YYYYMMDDHH>/` 建目录（已存在则复用，同名文件也复用）；**当前时间的小时可以 `--date YYYYMMDDHH` 固定**。
 - 图片：非 AVIF 转 AVIF；文件名用 `<序号>-<原名或 hash>.avif`，路径安全（无空格、无非法字符）。
-- 产出 `<WORK>/article.final.json` 和 `<WORK>/article.final.md`：后者是给你读的完整正文，图片已写成 `![](./<文件夹>/<文件>.avif)`，视频已写成 `![video](URL)`。
+- 产出 `<WORK>/article.final.json`（含 `cover`：选好的封面相对路径 `./<文件夹>/<文件>.avif`，网页无图时为 `null`）和 `<WORK>/article.final.md`（给你读的完整正文，图片已写成 `![](./<文件夹>/<文件>.avif)`，视频已写成 `![video](URL)`）。
+- 封面规则见规则 7：`og:image`/`twitter:image` 优先（与正文某图同 URL 时复用那张的 AVIF），否则正文第一张图；都没有则 `cover: null`。
 - stdout 是 JSON 统计（每张图转换前后字节、encoder、是否失败）。有图片失败退出码 3（已经成功的仍保留）；把失败项如实告知用户。
 
 ### 4. 写摘要 → <WORK>/summary.md
@@ -98,7 +110,9 @@ python <skill>/scripts/clip.py publish \
   [--title-level 2] [--position lastChild] [--date YYYY-MM-DD] [--url URL]
 ```
 
-`publish` 做的事（都可重跑）：`create_tags` 确保 `剪藏` 标签存在且有 4 个属性（**分类=block-ref、网址=link（链接类型）、剪藏时间=datetime、关键词=text**）→ 再用 `core.editor.setProperties` 把这 4 个属性定义规范化到期望类型（**兼容旧库**：`create_tags` 对已存在的属性只会跳过、不会改类型，旧库里 网址 若被建成了 Text 就靠这一步改成链接类型；链接类型在 Orca 内部是 `PropType.Text + typeArgs.subType="link"`，`create_tags` 里写 `"link"`）→ 解析分类为块 ID → `get_journal` 拿今日日记 → 若日记里已有同标题同级的「剪藏」标题块则跳过（`already_clipped: true`）→ 插入标题块 → 在标题块下插入摘要 → `insert_tags` 挂标签和属性 → 读回自检，输出 JSON 报告（`success` / `issues` / `warnings`）。退出码：0 成功；3 写库或自检失败；4 分类找不到；5 摘要格式不合规。
+`publish` 会用 `article.final.json` 里的 `cover` 写 `封面` 属性（没有就不写）；单独核对时可用 `verify --expect-cover './<文件夹>/<文件>.avif'`（或 `--expect-cover ''` 表示期望无封面）。
+
+`publish` 做的事（都可重跑）：`create_tags` 确保 `剪藏` 标签存在且有 5 个属性（**分类=block-ref、网址=link（链接类型）、剪藏时间=datetime、关键词=text、封面=image（图片类型）**）→ 再用 `core.editor.setProperties` 把这 5 个属性定义规范化到期望类型（含补上旧库缺的 `封面`）（**兼容旧库**：`create_tags` 对已存在的属性只会跳过、不会改类型，旧库里 网址 若被建成了 Text 就靠这一步改成链接类型；链接类型在 Orca 内部是 `PropType.Text + typeArgs.subType="link"`，`create_tags` 里写 `"link"`）→ 解析分类为块 ID → `get_journal` 拿今日日记 → 若日记里已有同标题同级的「剪藏」标题块则跳过（`already_clipped: true`）→ 插入标题块 → 在标题块下插入摘要 → `insert_tags` 挂标签和属性 → 读回自检，输出 JSON 报告（`success` / `issues` / `warnings`）。退出码：0 成功；3 写库或自检失败；4 分类找不到；5 摘要格式不合规。
 
 任何时候单独核对一个已剪藏的块：
 
@@ -109,7 +123,7 @@ python <skill>/scripts/clip.py verify --repo <repoId> --repo-dir <目标库本�
 ## 自检清单（publish 已自动做，人工也要看回报）
 
 - `tags` 里有 `剪藏`；标题块文本 = 文章标题（不夹带 `#剪藏` 字面量）。
-- `props` 里 4 个属性都在：`分类`（块ID）、`网址`、`剪藏时间`、`关键词`；`tagDefinition` 里类型为 分类=BlockRefs、剪藏时间=DateTime、网址/关键词=Text（链接类型在该读接口下就显示为 Text，见局限）。
+- `props` 里 4 个属性都在：`分类`（块ID）、`网址`、`剪藏时间`、`关键词`；`cover` 有封面的文章还要有 `封面`，值为 `./<文件夹>/<文件>.avif` 且文件存在（`verify` 会检查）；网页无图时 `封面` 留空。`tagDefinition` 里类型为 分类=BlockRefs、剪藏时间=DateTime、网址/关键词/封面=Text（链接/图片类型在该读接口下都只显示为 Text，见局限）。
 - 标题块有子块（`childrenCount` > 0），图片块 `_repr.src` 全是 `./<文件夹>/<n>.avif` 且磁盘文件存在。
 - 视频是**视频块**（`videos` 列表里每项 `_repr.type == "video"`、`src` 是 http(s) 链接），数量/地址与文章里的视频一致；不该出现普通链接块形式的视频。
 - `issues` 为空；`warnings` 里的残留标记（`**`、`==`）要回改摘要再写。
@@ -121,10 +135,11 @@ python <skill>/scripts/clip.py verify --repo <repoId> --repo-dir <目标库本�
 - 图片下载失败（防盗链、URL 过期）：该图记为 failed 并在报告里列出；`svg` 不做转换（保留原链接，报告里标 `skipped_svg`）。
 - 没有可用 AVIF 编码器：assets 阶段报错退出（HTTP 下载部分可能已完成）；装好编码器后重跑即可（已落盘的会复用）。
 - 找不到库的本地目录：直接用 `--repo-dir` / `ORCA_REPO_DIR` / `ORCA_REPOS_DIR`+`--repo` 传进去，脚本不会猜默认路径（Orca Note 的数据目录在各平台/安装方式下不同）。
-- 属性类型：MCP 的 `get_tags_and_pages` 只能看到大类（Text/BlockRefs/DateTime…），**看不出 Text 的 subType**，所以链接类型（Text+subType `link`）在那里显示为 `Text`；要确认 subType 只能看实际存储（如只读拷贝库文件看 BlockProperty.type_args）或在 Orca 界面看。`create_tags` 不会改已存在属性的类型，publish 已用 `core.editor.setProperties` 做规范化，但它只改定义不改实例值。
+- 属性类型：MCP 的 `get_tags_and_pages` 只能看到大类（Text/BlockRefs/DateTime…），**看不出 Text 的 subType**，所以链接类型（Text+subType `link`）和图片类型（Text+subType `image`）在那里都显示为 `Text`；要确认 subType 只能看实际存储（如只读拷贝库文件看 BlockProperty.type_args）或在 Orca 界面看。`create_tags` 不会改已存在属性的类型，publish 已用 `core.editor.setProperties` 做规范化，但它只改定义不改实例值。
 - `orcanote` 写库需要 Orca Note 正在运行且打开了该库（`invoke_commands` 依赖窗口）；CLI 连接失败会报错退出。
+- 封面只从 `og:image`/`twitter:image` 或正文第一张图里选：og:image 下载失败或为 svg 时封面会退回到正文第一张图（都没有就留空）；封面图不是独立节点而只是属性值，不会出现在正文块里。
 - 摘要质量依赖模型；长文（如 100+ 块的周报）摘要后建议人工扫一遍。
 
 ## 可配置项（如你的库口径不同，改 `scripts/clip.py` 顶部常量）
 
-`TAG_NAME`（默认 `剪藏`）、`TAG_PROPS`（默认 分类/网址/剪藏时间/关键词）、`DEFAULT_TITLE_LEVEL`（默认 2）。
+`TAG_NAME`（默认 `剪藏`）、`TAG_PROPS`（默认 分类/网址/剪藏时间/关键词/封面）、`TAG_PROP_DEFS`（属性定义的 type/typeArgs/pos）、`DEFAULT_TITLE_LEVEL`（默认 2）。

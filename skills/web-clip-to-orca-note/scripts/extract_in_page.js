@@ -8,7 +8,8 @@
  *   - 或者先 `globalThis.__CLIP_SELECTOR__ = "<主内容 CSS 选择器>"`（可选，手动指定正文容器）。
  *
  * 返回：
- *   { url, title, site, description, content: [ ...blocks ] }
+ *   { url, title, site, description, image, content: [ ...blocks ] }
+ *   image = 网页自带的封面候选（og:image / twitter:image，绝对 URL），没有就是空串
  * block 类型：heading(level,text) / paragraph(text) / list(ordered,items) /
  *            quote(text) / code(text) / image(src,alt) / video(src) /
  *            table(rows) / hr
@@ -51,6 +52,8 @@
   if (siteName && title.endsWith(" - " + siteName)) title = title.slice(0, -(siteName.length + 3)).trim();
   if (!title) title = clean(document.title).replace(/\s+[-–|]\s+[^-–|]+$/, "").trim();
   const description = clean(meta('meta[name="description"]') || meta('meta[property="og:description"]'));
+  const ogImageRaw = meta('meta[property="og:image"]') || meta('meta[name="twitter:image"]') || meta('meta[property="og:image:url"]');
+  const ogImage = ogImageRaw ? abs(ogImageRaw) : "";
 
   // ---------- container ----------
   const blockScore = (el) => {
@@ -265,6 +268,7 @@
     title,
     site: location.hostname,
     description,
+    image: ogImage,
     content: blocks,
   };
 })()

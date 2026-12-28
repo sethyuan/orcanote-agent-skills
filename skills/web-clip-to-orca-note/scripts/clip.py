@@ -35,6 +35,7 @@ TAG_PROPS = {
     "网址": "link",
     "剪藏时间": "datetime",
     "关键词": "text",
+    "封面": "image",
 }
 # Orca Note 内部把链接类属性存为 PropType.Text + typeArgs.subType="link"，
 # 「分类」是 PropType.BlockRefs(2)，「剪藏时间」是 PropType.DateTime(5) + subType datetime，
@@ -44,6 +45,7 @@ TAG_PROP_DEFS = [
     {"name": "网址", "type": 1, "typeArgs": {"subType": "link"}, "value": None, "pos": 1},
     {"name": "剪藏时间", "type": 5, "typeArgs": {"subType": "datetime"}, "value": None, "pos": 2},
     {"name": "关键词", "type": 1, "value": None, "pos": 3},
+    {"name": "封面", "type": 1, "typeArgs": {"subType": "image"}, "value": None, "pos": 4},
 ]
 DEFAULT_TITLE_LEVEL = 2
 UA = (
@@ -323,6 +325,11 @@ def extract_from_html(html_text, url, selector=None, title_override=None):
     if title_override:
         title = title_override
     description = meta(prop="og:description") or meta(name="description")
+    # 网页自带的封面候选（og:image / twitter:image），按 <base href> 规整成绝对地址
+    og_image_raw = (
+        meta(prop="og:image") or meta(name="twitter:image") or meta(prop="og:image:url")
+    )
+    og_image = urljoin(base, og_image_raw) if og_image_raw else ""
 
     # 噪音清理
     for el in list(doc.iter()):
@@ -399,6 +406,7 @@ def extract_from_html(html_text, url, selector=None, title_override=None):
         "title": title,
         "site": urlsplit(url or "").hostname or "",
         "description": description,
+        "image": og_image,
         "content": blocks,
     }
 
@@ -608,6 +616,47 @@ def resolve_repo_dir(args, need=True):
     return Path(repo_dir) if repo_dir else None
 
 
+def store_image(src, idx, folder_path, folder, tmpdir, page_url, encoder, quality):
+    """下载一张图并转 AVIF 存进 assets 文件夹；返回统计条目（含 local / file / before / after 等）。"""
+    entry = {"index": idx, "src": (src or "")[:200], "status": "ok"}
+    try:
+        if src.startswith("data:"):
+            header, b64 = src.split(",", 1)
+            data = base64.b64decode(b64)
+            ctype = header[5:].split(";")[0]
+        else:
+            data, ctype = http_get_bytes(src, page_url)
+        ext = sniff_image_ext(data, ctype)
+        entry["before"] = len(data)
+        entry["format_before"] = ext
+        if ext == "svg":
+            entry["status"] = "skipped_svg"
+            entry["local"] = None
+            return entry
+        fname = img_filename(src, idx, "avif")
+        dst = folder_path / fname
+        if ext == "avif":
+            if not dst.exists() or dst.stat().st_size == 0:
+                dst.write_bytes(data)
+            entry["encoder"] = "none(already avif)"
+        else:
+            if dst.exists() and dst.stat().st_size > 0:
+                entry["encoder"] = "reused"
+            else:
+                tmp_in = os.path.join(tmpdir, f"in{idx}.{ext}")
+                with open(tmp_in, "wb") as f:
+                    f.write(data)
+                entry["encoder"] = convert_to_avif(tmp_in, str(dst), encoder, quality)
+        entry["after"] = dst.stat().st_size
+        entry["file"] = fname
+        entry["local"] = f"./{folder}/{fname}"
+    except Exception as e:  # noqa: BLE001
+        entry["status"] = "failed"
+        entry["error"] = str(e)[:300]
+        entry["local"] = None
+    return entry
+
+
 def cmd_assets(args):
     with open(args.article, "r", encoding="utf-8") as f:
         art = json.load(f)
@@ -623,6 +672,8 @@ def cmd_assets(args):
     folder_path.mkdir(parents=True, exist_ok=True)
 
     stats = []
+    cover = None
+    cover_entry = None
     idx = 0
     tmpdir = tempfile.mkdtemp(prefix="clip-assets-")
     try:
@@ -630,47 +681,28 @@ def cmd_assets(args):
             if block.get("type") != "image":
                 continue
             idx += 1
-            src = block.get("src") or ""
-            entry = {"index": idx, "src": src[:200], "status": "ok"}
-            try:
-                if src.startswith("data:"):
-                    header, b64 = src.split(",", 1)
-                    data = base64.b64decode(b64)
-                    ctype = header[5:].split(";")[0]
-                else:
-                    data, ctype = http_get_bytes(src, art.get("url"))
-                ext = sniff_image_ext(data, ctype)
-                entry["before"] = len(data)
-                entry["format_before"] = ext
-                if ext == "svg":
-                    entry["status"] = "skipped_svg"
-                    entry["local"] = None
-                    block["local"] = None
-                    stats.append(entry)
-                    continue
-                fname = img_filename(src, idx, "avif" if ext != "avif" else "avif")
-                dst = folder_path / fname
-                if ext == "avif":
-                    if not dst.exists() or dst.stat().st_size == 0:
-                        dst.write_bytes(data)
-                    entry["encoder"] = "none(already avif)"
-                else:
-                    if dst.exists() and dst.stat().st_size > 0:
-                        entry["encoder"] = "reused"
-                    else:
-                        tmp_in = os.path.join(tmpdir, f"in{idx}.{ext}")
-                        with open(tmp_in, "wb") as f:
-                            f.write(data)
-                        entry["encoder"] = convert_to_avif(tmp_in, str(dst), args.encoder, args.quality)
-                entry["after"] = dst.stat().st_size
-                entry["file"] = fname
-                entry["local"] = f"./{folder}/{fname}"
-                block["local"] = entry["local"]
-            except Exception as e:  # noqa: BLE001
-                entry["status"] = "failed"
-                entry["error"] = str(e)[:300]
-                block["local"] = None
+            entry = store_image(block.get("src") or "", idx, folder_path, folder, tmpdir, art.get("url"), args.encoder, args.quality)
+            entry = {"index": idx, **{k: v for k, v in entry.items() if k != "index"}}
             stats.append(entry)
+            block["local"] = entry.get("local")
+
+        # 封面：优先网页自带的 og:image / twitter:image；否则取正文第一张已落盘的图；
+        # 网页完全没有图片资源时封面留空（None），不报错。封面图同样转 AVIF 存进该篇 assets 目录。
+        cover_src = (art.get("image") or "").strip()
+        if cover_src:
+            for block in art.get("content", []):
+                if block.get("type") == "image" and (block.get("src") or "") == cover_src and block.get("local"):
+                    cover = block["local"]  # 与正文某张图同 URL，直接复用它
+                    break
+            if cover is None:
+                cover_entry = store_image(cover_src, 0, folder_path, folder, tmpdir, art.get("url"), args.encoder, args.quality)
+                if cover_entry.get("status") == "ok":
+                    cover = cover_entry["local"]
+        if cover is None:
+            for block in art.get("content", []):
+                if block.get("type") == "image" and block.get("local"):
+                    cover = block["local"]
+                    break
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -678,6 +710,7 @@ def cmd_assets(args):
     art["assetsDir"] = str(folder_path)
     art["clippedAt"] = stamp
     art["images"] = stats
+    art["cover"] = cover  # None 表示网页没有图片资源 → 封面属性留空
 
     out_path = args.out or str(Path(args.article).with_suffix(".final.json"))
     with open(out_path, "w", encoding="utf-8") as f:
@@ -689,9 +722,11 @@ def cmd_assets(args):
 
     ok = [s for s in stats if s.get("status") == "ok"]
     failed = [s for s in stats if s.get("status") == "failed"]
+    # og:image 下载/转换失败时如有正文第一张图做兜底，则不算失败（只在 coverEntry 里留痕）
+    cover_failed = bool(cover_entry and cover_entry.get("status") == "failed" and not cover)
     print(json.dumps(
         {
-            "success": not failed,
+            "success": not failed and not cover_failed,
             "article": out_path,
             "markdown": md_path,
             "assetsDir": str(folder_path),
@@ -701,12 +736,14 @@ def cmd_assets(args):
             "imagesFailed": len(failed),
             "bytesBefore": sum(s.get("before", 0) for s in stats),
             "bytesAfter": sum(s.get("after", 0) for s in stats),
+            "cover": cover,
+            "coverEntry": cover_entry,
             "images": stats,
         },
         ensure_ascii=False,
         indent=1,
     ))
-    if failed:
+    if failed or cover_failed:
         sys.exit(3)
 
 
@@ -1004,11 +1041,15 @@ def cmd_publish(args):
         "剪藏时间": clip_ts,
         "关键词": keywords,
     }
+    cover = art.get("cover") or None  # assets 阶段选好的封面（相对 assets 的 ./...avif）；网页无图则为 None
+    if cover:
+        props["封面"] = cover
     run_orcanote("insert_tags", repo, {"blockIds": [heading_id], "tags": [{"name": TAG_NAME, "props": props}]})
 
     # 8. 读回自检
     expected_videos = [_normalize_video_url(b.get("src") or "") for b in art.get("content", []) if b.get("type") == "video" and b.get("src")]
-    report = verify_clip(repo, heading_id, repo_dir=resolve_repo_dir(args, need=False), expect_title=title, expect_videos=expected_videos)
+    report = verify_clip(repo, heading_id, repo_dir=resolve_repo_dir(args, need=False), expect_title=title, expect_videos=expected_videos,
+                         expect_cover=cover if "cover" in art else None, cover_known="cover" in art)
     report["journalId"] = journal_id
     report["journalDate"] = journal_date
     report["title"] = title
@@ -1022,7 +1063,7 @@ def cmd_publish(args):
         sys.exit(3)
 
 
-def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=None):
+def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=None, expect_cover=None, cover_known=False):
     issues, warnings = [], []
     blocks = read_blocks(repo, [block_id], include_content=True)
     b = blocks.get(int(block_id)) or {}
@@ -1051,6 +1092,8 @@ def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=
     if "#" + TAG_NAME in content_text:
         warnings.append(f"标题文本里残留了字面量 #{TAG_NAME}（标签应以 insert_tags 方式挂上）")
     for pname in TAG_PROPS:
+        if pname == "封面":
+            continue  # 封面允许为空（网页没有任何图片资源时就不设，这是约定行为）
         if pname not in parsed_props or parsed_props[pname] in ("", "[]"):
             issues.append(f"标签属性「{pname}」缺失或为空")
 
@@ -1067,10 +1110,25 @@ def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=
         pass
     if tag_definition:
         prop_types = {p.get("name"): p.get("type") for p in (tag_definition.get("properties") or [])}
-        for pname, want in (("分类", "BlockRefs"), ("剪藏时间", "DateTime"), ("网址", "Text"), ("关键词", "Text")):
+        for pname, want in (("分类", "BlockRefs"), ("剪藏时间", "DateTime"), ("网址", "Text"), ("关键词", "Text"), ("封面", "Text")):
             got = prop_types.get(pname)
             if got != want:
                 issues.append(f"标签属性「{pname}」定义类型为 {got}，期望 {want}")
+
+    # 封面：值为相对 assets 的 ./<文件夹>/<文件>.avif（图片属性在 Orca 里是 Text + subType "image"）
+    cover_val = parsed_props.get("封面")
+    if cover_val:
+        if not cover_val.startswith("./") or not cover_val.lower().endswith(".avif"):
+            issues.append(f"封面属性值不是 ./ 开头的 AVIF 相对路径：{cover_val!r}")
+        elif repo_dir:
+            cp = Path(repo_dir) / "assets" / cover_val[2:]
+            if not cp.exists():
+                issues.append(f"封面的文件不存在：{cp}")
+    if cover_known:
+        if expect_cover and cover_val != expect_cover:
+            issues.append(f"封面属性值 {cover_val!r} 与期望 {expect_cover!r} 不一致")
+        if not expect_cover and cover_val:
+            issues.append(f"网页无图片资源，封面属性应为空，但读到了 {cover_val!r}")
 
     # 用扁平文本拿到全部后代 id，再用 getBlocks 读真实块类型/_repr（扁平文本对刚插入的块可能不带 type）
     flat = flatten_text_blocks(repo, block_id)
@@ -1154,6 +1212,7 @@ def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=
         "childrenCount": len(children),
         "childrenIds": children[:50],
         "descendantBlocks": len(flat),
+        "cover": cover_val,
         "images": images,
         "videos": videos,
         "issues": issues,
@@ -1163,7 +1222,9 @@ def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=
 
 def cmd_verify(args):
     repo_dir = resolve_repo_dir(args, need=False)
-    report = verify_clip(args.repo, int(args.block_id), repo_dir=repo_dir, expect_title=args.expect_title)
+    cover_known = args.expect_cover is not None
+    report = verify_clip(args.repo, int(args.block_id), repo_dir=repo_dir, expect_title=args.expect_title,
+                         expect_cover=args.expect_cover or None, cover_known=cover_known)
     report["success"] = not report.get("issues")
     print(json.dumps(report, ensure_ascii=False, indent=1))
     if report.get("issues"):
@@ -1217,6 +1278,7 @@ def main():
     p.add_argument("--block-id", required=True, type=int)
     p.add_argument("--repo-dir", help="目标库本地目录（可选：检查图片/视频资源文件是否存在）；默认 $ORCA_REPO_DIR / $ORCA_REPOS_DIR+--repo")
     p.add_argument("--expect-title", help="期望的标题文本")
+    p.add_argument("--expect-cover", help="期望的封面属性值（如 ./<文件夹>/<文件>.avif）；传空串表示期望无封面")
     p.set_defaults(func=cmd_verify)
 
     args = ap.parse_args()
