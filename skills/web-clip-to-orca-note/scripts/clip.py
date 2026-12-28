@@ -32,10 +32,19 @@ from urllib.parse import urljoin, urlsplit, parse_qs
 TAG_NAME = "剪藏"
 TAG_PROPS = {
     "分类": "block-ref",
-    "网址": "text",
+    "网址": "link",
     "剪藏时间": "datetime",
     "关键词": "text",
 }
+# Orca Note 内部把链接类属性存为 PropType.Text + typeArgs.subType="link"，
+# 「分类」是 PropType.BlockRefs(2)，「剪藏时间」是 PropType.DateTime(5) + subType datetime，
+# 「关键词」是 PropType.Text(1)。用于 core.editor.setProperties 把属性定义规范化（兼容旧库）。
+TAG_PROP_DEFS = [
+    {"name": "分类", "type": 2, "value": None, "pos": 0},
+    {"name": "网址", "type": 1, "typeArgs": {"subType": "link"}, "value": None, "pos": 1},
+    {"name": "剪藏时间", "type": 5, "typeArgs": {"subType": "datetime"}, "value": None, "pos": 2},
+    {"name": "关键词", "type": 1, "value": None, "pos": 3},
+]
 DEFAULT_TITLE_LEVEL = 2
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -883,6 +892,20 @@ def find_existing_clip(repo, journal_id, title, title_level):
     return None
 
 
+def ensure_tag_definitions(repo, tag_id):
+    """把「剪藏」标签的 4 个属性定义规范化到期望类型（幂等，用于兼容旧库/旧类型）。
+
+    背景：MCP 的 `create_tags` 对**已存在**的属性只会跳过、不会改类型（Orca 的 createTag 实现如此），
+    而「链接类型」在 Orca 内部是 `PropType.Text(1)` + `typeArgs.subType="link"`（不是独立 PropType）。
+    Orca UI 里改属性类型走的是 `core.editor.setProperties`（重写该属性定义行），这里用同一条命令。
+    """
+    run_orcanote(
+        "invoke_commands",
+        repo,
+        {"commands": [{"id": "core.editor.setProperties", "args": [[int(tag_id)], TAG_PROP_DEFS]}]},
+    )
+
+
 def cmd_publish(args):
     repo = args.repo
     if not repo:
@@ -913,8 +936,34 @@ def cmd_publish(args):
             log(f"[warn] 关键词数量为 {len(kws)}，规范是 1~5 个（逗号分隔）")
         keywords = ",".join(kws)
 
-    # 1. 确保标签存在且有 4 个属性（create_tags 对已存在标签是合并属性）
-    run_orcanote("create_tags", repo, {"tags": [{"name": TAG_NAME, "properties": [{"name": k, "type": v} for k, v in TAG_PROPS.items()]}]})
+    pre_warn = []
+    # 正文里的 `#词`（非行首、未转义）会被 Orca 解析为标签并自动新建别名块，污染库
+    in_code_fence = False
+    for ln in summary.splitlines():
+        if ln.strip().startswith("```"):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
+        plain = re.sub(r"`[^`]*`", "", ln)  # 行内代码里的 # 不会被解析成标签
+        for m in re.finditer(r"(?<!\\)#([^\s#]+)", plain):
+            if m.start() == 0 and re.match(r"^#{1,6}\s", ln):
+                continue  # 行首的 # 是标题
+            pre_warn.append(f"摘要里有未转义的 {m.group(0)[:40]!r}：Orca 会把 #词 当标签解析并自动建别名块，请改成行内代码 `#词` 或全角 ＃（实测 \\# 转义会把 # 吃掉）")
+
+    # 1. 确保标签存在且有 4 个属性（create_tags 对已存在标签是合并属性），再规范化属性定义类型
+    tag_res = run_orcanote("create_tags", repo, {"tags": [{"name": TAG_NAME, "properties": [{"name": k, "type": v} for k, v in TAG_PROPS.items()]}]})
+    tag_id = None
+    for item in tag_res.get("result") or []:
+        if item.get("name") == TAG_NAME:
+            tag_id = item.get("id")
+    if tag_id is None:
+        for t in get_all_tags_and_pages(repo)[0]:
+            if t.get("name") == TAG_NAME:
+                tag_id = t.get("id")
+                break
+    if tag_id is not None:
+        ensure_tag_definitions(repo, tag_id)
 
     # 2. 分类 → 块引用（必须是库里已有的标签或页面，或用数字块 ID）
     cat_id, cat_kind, cat_name = resolve_category(repo, args.category)
@@ -938,7 +987,7 @@ def cmd_publish(args):
     if hb.get("type") != "heading" or rep.get("level") != title_level:
         die(f"标题块创建结果不对：{json.dumps(hb, ensure_ascii=False)[:300]}，已插入块 {heading_id}，请人工检查。", code=3)
     heading_text = (hb.get("text") or "").strip()
-    warn = []
+    warn = list(pre_warn)
     if heading_text != title:
         warn.append(f"标题回读文本与原标题不完全一致：{heading_text!r}")
 
@@ -1004,6 +1053,24 @@ def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=
     for pname in TAG_PROPS:
         if pname not in parsed_props or parsed_props[pname] in ("", "[]"):
             issues.append(f"标签属性「{pname}」缺失或为空")
+
+    # 标签属性定义（类型）：MCP get_tags_and_pages 只能区分 BlockRefs/DateTime/Text 等
+    # （链接类型是 Text + subType "link"，在该读接口下只显示为 Text）
+    tag_definition = None
+    try:
+        tag_list, _ = get_all_tags_and_pages(repo)
+        for t in tag_list:
+            if t.get("name") == TAG_NAME:
+                tag_definition = {"id": t.get("id"), "properties": t.get("properties")}
+                break
+    except Exception:
+        pass
+    if tag_definition:
+        prop_types = {p.get("name"): p.get("type") for p in (tag_definition.get("properties") or [])}
+        for pname, want in (("分类", "BlockRefs"), ("剪藏时间", "DateTime"), ("网址", "Text"), ("关键词", "Text")):
+            got = prop_types.get(pname)
+            if got != want:
+                issues.append(f"标签属性「{pname}」定义类型为 {got}，期望 {want}")
 
     # 用扁平文本拿到全部后代 id，再用 getBlocks 读真实块类型/_repr（扁平文本对刚插入的块可能不带 type）
     flat = flatten_text_blocks(repo, block_id)
@@ -1083,6 +1150,7 @@ def verify_clip(repo, block_id, repo_dir=None, expect_title=None, expect_videos=
         "headingText": content_text,
         "tags": tags,
         "props": parsed_props,
+        "tagDefinition": tag_definition,
         "childrenCount": len(children),
         "childrenIds": children[:50],
         "descendantBlocks": len(flat),

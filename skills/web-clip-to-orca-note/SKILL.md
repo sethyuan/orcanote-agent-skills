@@ -84,6 +84,7 @@ python <skill>/scripts/clip.py assets --article <WORK>/article.json --repo-dir <
 - 保持原文的小节结构（小节标题用 `###`，作品/条目标题用 `####`，最多 4 级）；在不丢信息量的前提下简明复述每节核心（每节 2~4 句要点）。
 - 正文图片原位保留：直接沿用 `article.final.md` 里的 `![](./<文件夹>/<文件>.avif)`；视频直接用 `article.final.md` 里的 `![video](URL)`（会落成视频块，不要改成普通 `[文字](URL)` 链接）。
 - 不要用 `**加粗**`（中文标点后紧跟 `**` 会解析不出来）；不要写 `#标题` 一级标题；`---` 避免出现。
+- 正文里**不要出现裸的 `#词`**（如 `#本周看什么` 这种话题标签）：Orca 会把它解析成标签并自动新建一个别名块污染库。需要原文的 `#词` 时写成行内代码 `` `#词` `` 或全角 `＃`（实测 `\#` 转义会把 `#` 吃掉，不推荐）。`publish` 会就此给出 warning。
 - 从文章内容提取 **1~5 个关键词**（逗号分隔），供下一步用。
 
 ### 5. 选「分类」并写入日记
@@ -97,7 +98,7 @@ python <skill>/scripts/clip.py publish \
   [--title-level 2] [--position lastChild] [--date YYYY-MM-DD] [--url URL]
 ```
 
-`publish` 做的事（都可重跑）：`create_tags` 确保 `剪藏` 标签存在且有 4 个属性（分类=block-ref、网址=text、剪藏时间=datetime、关键词=text；对已存在标签只是合并属性）→ 解析分类为块 ID → `get_journal` 拿今日日记 → 若日记里已有同标题同级的「剪藏」标题块则跳过（`already_clipped: true`）→ 插入标题块 → 在标题块下插入摘要 → `insert_tags` 挂标签和属性 → 读回自检，输出 JSON 报告（`success` / `issues` / `warnings`）。退出码：0 成功；3 写库或自检失败；4 分类找不到；5 摘要格式不合规。
+`publish` 做的事（都可重跑）：`create_tags` 确保 `剪藏` 标签存在且有 4 个属性（**分类=block-ref、网址=link（链接类型）、剪藏时间=datetime、关键词=text**）→ 再用 `core.editor.setProperties` 把这 4 个属性定义规范化到期望类型（**兼容旧库**：`create_tags` 对已存在的属性只会跳过、不会改类型，旧库里 网址 若被建成了 Text 就靠这一步改成链接类型；链接类型在 Orca 内部是 `PropType.Text + typeArgs.subType="link"`，`create_tags` 里写 `"link"`）→ 解析分类为块 ID → `get_journal` 拿今日日记 → 若日记里已有同标题同级的「剪藏」标题块则跳过（`already_clipped: true`）→ 插入标题块 → 在标题块下插入摘要 → `insert_tags` 挂标签和属性 → 读回自检，输出 JSON 报告（`success` / `issues` / `warnings`）。退出码：0 成功；3 写库或自检失败；4 分类找不到；5 摘要格式不合规。
 
 任何时候单独核对一个已剪藏的块：
 
@@ -108,7 +109,7 @@ python <skill>/scripts/clip.py verify --repo <repoId> --repo-dir <目标库本�
 ## 自检清单（publish 已自动做，人工也要看回报）
 
 - `tags` 里有 `剪藏`；标题块文本 = 文章标题（不夹带 `#剪藏` 字面量）。
-- `props` 里 4 个属性都在：`分类`（块ID）、`网址`、`剪藏时间`、`关键词`。
+- `props` 里 4 个属性都在：`分类`（块ID）、`网址`、`剪藏时间`、`关键词`；`tagDefinition` 里类型为 分类=BlockRefs、剪藏时间=DateTime、网址/关键词=Text（链接类型在该读接口下就显示为 Text，见局限）。
 - 标题块有子块（`childrenCount` > 0），图片块 `_repr.src` 全是 `./<文件夹>/<n>.avif` 且磁盘文件存在。
 - 视频是**视频块**（`videos` 列表里每项 `_repr.type == "video"`、`src` 是 http(s) 链接），数量/地址与文章里的视频一致；不该出现普通链接块形式的视频。
 - `issues` 为空；`warnings` 里的残留标记（`**`、`==`）要回改摘要再写。
@@ -120,7 +121,7 @@ python <skill>/scripts/clip.py verify --repo <repoId> --repo-dir <目标库本�
 - 图片下载失败（防盗链、URL 过期）：该图记为 failed 并在报告里列出；`svg` 不做转换（保留原链接，报告里标 `skipped_svg`）。
 - 没有可用 AVIF 编码器：assets 阶段报错退出（HTTP 下载部分可能已完成）；装好编码器后重跑即可（已落盘的会复用）。
 - 找不到库的本地目录：直接用 `--repo-dir` / `ORCA_REPO_DIR` / `ORCA_REPOS_DIR`+`--repo` 传进去，脚本不会猜默认路径（Orca Note 的数据目录在各平台/安装方式下不同）。
-- 若目标库 `剪藏` 标签已存在但属性类型与期望不同：`create_tags` 会保留原类型，publish 读回时该属性可能不出现，请人工判断。
+- 属性类型：MCP 的 `get_tags_and_pages` 只能看到大类（Text/BlockRefs/DateTime…），**看不出 Text 的 subType**，所以链接类型（Text+subType `link`）在那里显示为 `Text`；要确认 subType 只能看实际存储（如只读拷贝库文件看 BlockProperty.type_args）或在 Orca 界面看。`create_tags` 不会改已存在属性的类型，publish 已用 `core.editor.setProperties` 做规范化，但它只改定义不改实例值。
 - `orcanote` 写库需要 Orca Note 正在运行且打开了该库（`invoke_commands` 依赖窗口）；CLI 连接失败会报错退出。
 - 摘要质量依赖模型；长文（如 100+ 块的周报）摘要后建议人工扫一遍。
 
